@@ -23,6 +23,7 @@ out/
 .nuxt/
 .output/
 .cache/
+.pytest_cache/
 .vite/
 .parcel-cache/
 coverage/

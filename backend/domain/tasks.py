@@ -4,12 +4,15 @@ from psycopg.types.json import Jsonb
 
 from core.errors import DomainError
 from domain.alias_catalog import read_dictionary
+from domain.round_trips import plan_round_trip
 from domain.schedule import eligible_sailings
 from domain.travel_contracts import InquiryState
 from domain.understanding import finalize, interpret
 
 
 def run(conn, kind, payload):
+    if kind == "plan_ferry_round_trip":
+        return plan_round_trip(conn, payload["round_trip"])
     if kind != "interpret_ferry_question":
         raise DomainError(422, "未知的轮渡查询任务")
     row = conn.execute(

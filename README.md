@@ -40,6 +40,24 @@ curl http://localhost:18390/health
 
 同一数据可用幂等 seed 重现。澄清沿用原问句的槽位快照，以子问句记录补充选择。用于演示的班次只发布在 2026-12-04。
 
+## 当天往返推荐
+
+客服可在 `POST /round-trips` 提交当天往返问句（参数与 `/inquiries` 相同），后台任务 `plan_ferry_round_trip` 输出**唯一一套**往返方案。配对口径：
+
+- 去程、回程都必须在服务日当天、方向互逆且处于 `scheduled`；两段各自至少容纳问句里的人数和单车数。
+- 去程实际靠岸时刻（发船分钟 + `ferry_route_durations.crossing_minutes`）与回程发船之间至少留 4 小时；回程发船不得晚于解析出的截止钟点（“傍晚六点前”即 18:00）。
+- 满足条件的配对中按停留时长降序只保留一套，停留相同则去程更早者优先，保证结果确定。
+- `GET /round-trips/{id}` 的 `versions[].plan` 可读到去程、返程、靠岸分钟、停留分钟和两段当时的余位快照。
+
+余位通过 `POST /round-trips/availability` 推送，每次带单调递增的 `sequence`：序号不大于该班次当前最新序号的记录直接 409 拒绝，因此晚到的旧余位无法把卖完的回程重新说成有位；规划时每船只读最高序号快照。余位写入会把引用该班次的现行推荐版本置为 `void`（往返主记录同步置 `void`），但版本行和原推荐内容保留。运营随后调用 `POST /round-trips/{id}/replan` 追加新版本：旧版本改为 `superseded`，原问句始终只存一份、不被覆盖；无可行配对时追加 `no_sailing` 版本。
+
+完整链路示例（基准日 2026-12-03，服务日 2026-12-04）：
+
+1. `POST /round-trips` 提交 `{"utterance":"明早从南岸去石港岛，当天来回，三个人带两辆单车，傍晚六点前回南岸","service_day":"2026-12-03"}`。
+2. 任务完成后 `GET /round-trips/{id}` 读到版本 1：去程 `SW-I-070`（07:00 发，07:50 靠岸）、回程 `I-SW-170`（17:00 发），停留 550 分钟。
+3. `POST /round-trips/availability` 推送 `{"sailing_code":"I-SW-170","sequence":2,"passenger_space":0,"cycle_space":0}`，版本 1 作废、原因留痕；再用同序号或序号 1 重推会被拒绝。
+4. `POST /round-trips/{id}/replan` 生成版本 2，回程改推仍满足 3 客 2 车的最晚班次；详情接口同时保留两个版本和原始问句。
+
 ## 结构与部署
 
 | 部分 | 实现 |
@@ -51,7 +69,7 @@ curl http://localhost:18390/health
 
 `docker compose ps` 应显示 gateway、backend、worker、db、redis 健康。调试时可用 `docker compose logs backend worker`。本机开发所需依赖见 `backend/requirements.txt`。Python 3.11.2 环境下，从 `backend/` 运行 `uvicorn main:app --reload`，另行设置可达的 `DATABASE_URL`、`REDIS_URL` 与 `JWT_SECRET`。在 Compose 中，通过 `GATEWAY_PORT`、`BACKEND_PORT`、`DB_PORT` 调整宿主端口，`SEED_DEMO` 控制演示数据自动导入。面向共享环境部署时先修改演示口令、数据库口令和 JWT 密钥。Docker 清理命令为 `docker compose down -v`。
 
-状态约束在 `010_ferry_network.sql`（班次）、`011_dock_alias_review.sql`（别名）、`012_travel_inquiries.sql`（问句）。请求类型见 `domain/alias_routes.py` 与 `domain/travel_contracts.py`，解释出的 `Vehicle` 由 `domain/understanding.py` 传给 `domain/schedule.py`。
+状态约束在 `010_ferry_network.sql`（班次）、`011_dock_alias_review.sql`（别名）、`012_travel_inquiries.sql`（问句）、`013_round_trip_planning.sql`（往返问句、版本与余位快照）。请求类型见 `domain/alias_routes.py`、`domain/travel_contracts.py` 与 `domain/round_trip_contracts.py`，解释出的 `Vehicle` 由 `domain/understanding.py` 传给 `domain/schedule.py`，往返配对在 `domain/round_trip_planner.py`，余位与只追加版本在 `domain/round_trips.py`。
 
 MIT 许可。详见 [LICENSE](LICENSE)。
 
